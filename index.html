@@ -1352,47 +1352,83 @@ function snowDown(x, y) {
   const i = clamp((x / PS) | 0, 2, wx.pile.length - 3), g = surf(x);
   let loc = 0; for (let k = -3; k <= 3; k++) loc += wx.pile[i + k];
   if (loc > 6 && y > g - wx.pile[i] - 36 * SZ && y < g + 70 && bl.length < 10) {
-    const r = 7 * SZ, b = { x, y: g - r, vx: 0, vy: 0, r, m: r * r, rot: 0, held: true, sq: 0, off: 0, load: 0, sup: null, seed: (rnd() * 1e6) | 0 };
+    const r = 7 * SZ, b = newBall(x, g - r, r, true);
     bl.push(b); wx.held = b; return true;
   }
   return false;
 }
-function snowUp() { const b = wx.held; if (b) { b.held = false; b.vx = clamp(b.vx, -3, 3); } wx.held = null; }
+function snowUp() { const b = wx.held; if (b) { b.held = false; b.vx = clamp(b.vx, -24, 24); b.vy = clamp(b.vy, -24, 24); } wx.held = null; }
 function collect(b, adx) {
   const pile = wx.pile, c0 = Math.round(b.x / PS), nn = Math.ceil(b.r * 0.85 / PS); let area = 0;
   for (let i = Math.max(1, c0 - nn); i <= Math.min(pile.length - 2, c0 + nn); i++) { const take = Math.min(pile[i], adx * 0.14); pile[i] -= take; area += take * PS; }
   if (area > 0) { b.r = Math.min(Math.sqrt(b.r * b.r + area * 0.7), 74 * SZ); b.m = b.r * b.r; }
 }
+function newBall(x, y, r, held) { return { x, y, vx: 0, vy: 0, r, m: r * r, rot: 0, w: 0, held: !!held, sq: 0, off: 0, load: 0, sup: null, seed: (rnd() * 1e6) | 0, wet: 0, crush: 0, dead: false }; }
+function breakBall(b) {
+  const bl = wx.balls, i = bl.indexOf(b); if (i >= 0) bl.splice(i, 1); if (wx.held === b) wx.held = null;
+  emit(b.x, b.y, Math.min(70, (b.r * 2.4) | 0), 3 * SZ + b.r * 0.06, [[255, 255, 255], [205, 220, 240], [160, 180, 215]], 1, { g: 0.17 });
+  rings.push({ x: b.x, y: b.y, r0: b.r * 0.4, r1: b.r * 1.7, t: 0, dur: 0.45, a: 0.45, w: 2, col: '230,240,255' });
+  const nch = b.r * 0.52 >= 5 && bl.length < 13 ? (b.r > 22 && rnd() < 0.5 ? 3 : 2) : 0;
+  for (let k = 0; k < nch; k++) {
+    const dir = nch === 2 ? (k ? 1 : -1) : k - 1, r2 = b.r * (nch === 3 ? 0.4 + rnd() * 0.1 : 0.48 + rnd() * 0.08), nb = newBall(b.x + dir * b.r * 0.5, Math.min(b.y, surf(b.x) - r2 - 1), r2, false);
+    nb.vx = dir * (2 + rnd() * 3.5) + (rnd() - 0.5); nb.vy = -2 - rnd() * 3; nb.sq = 0.1; bl.push(nb);
+  }
+  const pile = wx.pile, area = 0.4 * b.r * b.r / 0.7, nc = Math.max(3, Math.ceil(b.r * 3.2 / PS)), c0 = Math.round(b.x / PS), cap = 30 * SZ;
+  let wsum = 0; for (let k = -nc; k <= nc; k++) wsum += 1 - Math.abs(k) / (nc + 1);
+  for (let k = -nc; k <= nc; k++) { const ci = c0 + k; if (ci < 1 || ci >= pile.length - 1) continue; pile[ci] = Math.min(cap, pile[ci] + area / PS * (1 - Math.abs(k) / (nc + 1)) / wsum); }
+}
 function stepBalls(dt, s, melt) {
   const bl = wx.balls; if (!bl.length) return;
+  const rain = wx.type === 'rain';
   for (let k = bl.length - 1; k >= 0; k--) {
-    const b = bl[k];
-    if (melt && !b.held) { b.r -= melt * dt * 0.9; b.m = b.r * b.r; if (b.r < 3.5) { if (wx.held === b) wx.held = null; bl.splice(k, 1); } }
+    const b = bl[k]; b.wet += ((rain ? 1 : 0) - b.wet) * Math.min(1, dt * 0.8);
+    const mr = rain ? 1.8 : melt * 0.9;
+    if (mr && !b.held) {
+      b.r -= mr * dt; b.m = b.r * b.r;
+      if (rain && rnd() < dt * 5) emit(b.x + (rnd() - 0.5) * b.r, b.y + b.r * 0.9, 1, 0.5 * SZ, [[150, 200, 255]], 0.4, { g: 0.2 });
+      if (b.r < 3.5) { if (wx.held === b) wx.held = null; bl.splice(k, 1); }
+    }
   }
+  const dead = [];
   for (const b of bl) {
     if (b.held) {
-      const tx = clamp(mouse.x, b.r, W - b.r), ty = Math.min(mouse.y, surf(mouse.x) - b.r), kk = Math.min(1, dt * 16), ox = b.x;
-      b.x += (tx - b.x) * kk; b.y += (ty - b.y) * kk; const dx = b.x - ox; b.vx = dx / Math.max(s, 0.01); b.vy = 0; b.rot += dx / b.r;
+      const tx = clamp(mouse.x, b.r, W - b.r), ty = Math.min(mouse.y, surf(mouse.x) - b.r), kk = Math.min(1, dt * 16), ox = b.x, oy = b.y;
+      b.x += (tx - b.x) * kk; b.y += (ty - b.y) * kk; const dx = b.x - ox, sv = Math.max(s, 0.01);
+      b.vx = dx / sv; b.vy = b.vy * 0.5 + (b.y - oy) / sv * 0.5; b.w = dx / b.r / sv; b.rot += dx / b.r;
       if (Math.abs(dx) > 0.25 && b.y + b.r >= surf(b.x) - 4) collect(b, Math.abs(dx));
     } else {
       const sl = (surf(b.x + 3) - surf(b.x - 3)) / 6;
-      b.vy += 0.5 * s; b.vx += sl * 0.1 * s; b.x += b.vx * s; b.y += b.vy * s; b.rot += b.vx / b.r * s;
+      b.vy += 0.5 * s; b.vx += sl * 0.1 * s; b.x += b.vx * s; b.y += b.vy * s; b.rot += b.w * s;
+    }
+  }
+  // ground impacts: flatten for good, break when it falls too fast
+  for (const b of bl) {
+    if (b.held || b.dead) continue;
+    const gy = surf(b.x) - b.r;
+    if (b.y > gy && b.vy > 2.5) {
+      if (b.vy > 13 - b.r * 0.04) { b.dead = true; dead.push(b); continue; }
+      b.sq = Math.max(b.sq, Math.min(0.3, (b.vy - 2.5) * 0.02));
     }
   }
   for (let it = 0; it < 5; it++) {
-    for (const b of bl) { if (b.held) continue; const gy = surf(b.x) - b.r; if (b.y > gy) { b.y = gy; if (b.vy > 1.2) b.vy *= -0.15; else b.vy = 0; b.vx *= Math.pow(0.93, s / 5 * 5); } if (b.x < b.r) { b.x = b.r; b.vx = Math.abs(b.vx) * 0.3; } if (b.x > W - b.r) { b.x = W - b.r; b.vx = -Math.abs(b.vx) * 0.3; } }
+    for (const b of bl) {
+      if (b.held || b.dead) continue; const gy = surf(b.x) - b.r;
+      if (b.y > gy) { b.y = gy; if (b.vy > 1.2) b.vy *= -0.12; else b.vy = 0; b.vx *= Math.pow(0.93, s / 5 * 5); b.w += (b.vx / b.r - b.w) * 0.3; }
+      if (b.x < b.r) { b.x = b.r; b.vx = Math.abs(b.vx) * 0.3; } if (b.x > W - b.r) { b.x = W - b.r; b.vx = -Math.abs(b.vx) * 0.3; }
+    }
     for (let i = 0; i < bl.length; i++) for (let j = i + 1; j < bl.length; j++) {
-      const a = bl[i], b = bl[j]; if (a.held && b.held) continue;
-      let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01; const mn = a.r + b.r;
+      const a = bl[i], b = bl[j]; if ((a.held && b.held) || a.dead || b.dead) continue;
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01, mn = a.r + b.r;
       if (d >= mn) continue;
       if (Math.abs(dy / d) > 0.68) {
         const up = dy > 0 ? a : b, lo = up === a ? b : a;
-        if (!up.held) { up.y = lo.y - Math.sqrt(Math.max(0, mn * mn - (up.x - lo.x) * (up.x - lo.x))); if (up.vy > 0) up.vy = 0; up.vx = Math.abs(up.vx) < 1.6 ? 0 : up.vx * 0.45; continue; }
+        if (!up.held) { const hit = up.vy - lo.vy; if (hit > 10.5 && it === 0) { const sm = a.m < b.m ? a : b; if (sm.r > 4) { sm.dead = true; dead.push(sm); continue; } } up.y = lo.y - Math.sqrt(Math.max(0, mn * mn - (up.x - lo.x) * (up.x - lo.x))); if (up.vy > 0) up.vy = 0; up.vx = Math.abs(up.vx) < 1.6 ? 0 : up.vx * 0.45; continue; }
       }
       const nx = dx / d, ny = dy / d, ov = mn - d, ia = a.held ? 0 : 1 / a.m, ib = b.held ? 0 : 1 / b.m, is = ia + ib;
       a.x -= nx * ov * ia / is; a.y -= ny * ov * ia / is; b.x += nx * ov * ib / is; b.y += ny * ov * ib / is;
       const rvx = b.vx - a.vx, rvy = b.vy - a.vy, vn = rvx * nx + rvy * ny;
       if (vn < 0) {
+        if (-vn > 10.5 && it === 0) { const sm = a.m < b.m ? a : b; if (sm.r > 4 && !sm.dead) { sm.dead = true; dead.push(sm); continue; } }
         const jn = -(1 + 0.05) * vn / is; a.vx -= jn * nx * ia; a.vy -= jn * ny * ia; b.vx += jn * nx * ib; b.vy += jn * ny * ib;
         const tx = rvx - vn * nx, ty = rvy - vn * ny, f = 0.35 / is;
         a.vx += tx * f * ia; a.vy += ty * f * ia; b.vx -= tx * f * ib; b.vy -= ty * f * ib;
@@ -1400,37 +1436,72 @@ function stepBalls(dt, s, melt) {
       if (Math.abs(ny) > 0.68) { const up = ny > 0 ? a : b; if (!up.held) { up.vx *= 0.45; if (Math.abs(up.vx) < 1.6) up.vx = 0; } }
     }
   }
-  for (const b of bl) { if (b.held) continue; const gy = surf(b.x) - b.r; if (b.y > gy) { b.y = gy; if (b.vy > 0) b.vy = 0; } if (Math.abs(b.vx) < 0.02) b.vx = 0; }
-  // supports, loads, squash
-  for (const b of bl) { b.sup = null; b.load = 0; b.supD = 1e9; b.has = false; }
+  for (const b of bl) { if (b.held || b.dead) continue; const gy = surf(b.x) - b.r; if (b.y > gy) { b.y = gy; if (b.vy > 0) b.vy = 0; } if (Math.abs(b.vx) < 0.02) b.vx = 0; }
+  // supports, loads, permanent squash, crushing
+  for (const b of bl) { b.sup = null; b.load = 0; b.supD = 1e9; }
   for (let i = 0; i < bl.length; i++) for (let j = i + 1; j < bl.length; j++) {
     const a = bl[i], b = bl[j], d = Math.hypot(b.x - a.x, b.y - a.y);
-    if (d > a.r + b.r + 2.5) continue;
+    if (d > a.r + b.r + 2.5 || a.dead || b.dead) continue;
     const up = a.y < b.y ? a : b, lo = up === a ? b : a;
     if ((lo.y - up.y) / (d || 1) > 0.5 && d < up.supD) { up.sup = lo; up.supD = d; }
   }
-  const asc = bl.slice().sort((p, q) => p.y - q.y);
-  for (const b of asc) if (b.sup) { b.sup.load += b.m + b.load; b.sup.has = true; }
-  for (let i = asc.length - 1; i >= 0; i--) { const b = asc[i]; b.sq = Math.min(0.3, b.load / b.m * 0.2); b.off = b.sup ? b.sup.off + 2 * b.sup.r * b.sup.sq : 0; }
+  const asc = bl.filter(b => !b.dead).sort((p, q) => p.y - q.y);
+  for (const b of asc) if (b.sup) { b.sup.load += b.m + b.load; }
+  for (let i = asc.length - 1; i >= 0; i--) {
+    const b = asc[i], ratio = b.load / b.m;
+    b.sq = Math.max(b.sq, Math.min(0.3, ratio * 0.2));
+    b.off = b.sup ? b.sup.off + 2 * b.sup.r * b.sup.sq : 0;
+    if (ratio > 2.2) { b.crush += dt; if (b.crush > 0.35 && !b.dead) { b.dead = true; dead.push(b); } } else b.crush = Math.max(0, b.crush - dt * 2);
+  }
+  for (const b of dead) breakBall(b);
 }
-function drawBalls() {
+function drawBalls(time) {
   const bl = wx.balls; if (!bl.length) return;
-  const asc = bl.slice().sort((p, q) => q.y - p.y);
+  const asc = bl.slice().sort((p, q) => q.y - p.y), K = 0.6 + 0.4 * wx.day;
+  // cast shadows on the ground
   for (const b of asc) {
-    const r = b.r, cx = b.x, cy = b.y + b.off + r * b.sq, rx = r * (1 + b.sq * 0.5), ry = r * (1 - b.sq);
+    const gyS = surf(b.x) - 1, hgt = Math.max(0, gyS - (b.y + b.r)), sr = b.r * (1.05 + hgt * 0.003), a = 0.34 * K * Math.max(0.12, 1 - hgt / 170);
+    ctx.save(); ctx.translate(b.x + b.r * 0.22 + hgt * 0.12, gyS); ctx.scale(1, 0.26);
+    const g2 = ctx.createRadialGradient(0, 0, sr * 0.1, 0, 0, sr * 1.15); g2.addColorStop(0, 'rgba(22,34,70,' + a.toFixed(3) + ')'); g2.addColorStop(1, 'rgba(22,34,70,0)');
+    ctx.fillStyle = g2; ctx.beginPath(); ctx.arc(0, 0, sr * 1.15, 0, TAU); ctx.fill(); ctx.restore();
+  }
+  for (const b of asc) {
+    const r = b.r, cx = b.x, cy = b.y + b.off + r * b.sq, rx = r * (1 + b.sq * 0.5), ry = r * (1 - b.sq), wet = b.wet;
     b.dx = cx; b.dy = cy; b.rx = rx; b.ry = ry;
     ctx.save();
-    const gr = ctx.createRadialGradient(cx - rx * 0.3, cy - ry * 0.4, r * 0.1, cx, cy, r * 1.08);
-    gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.55, '#dfe8f4'); gr.addColorStop(1, '#8fa3c0');
-    ctx.fillStyle = gr; ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU); ctx.fill();
-    ctx.strokeStyle = 'rgba(96,120,158,0.75)'; ctx.lineWidth = 1.3; ctx.stroke();
-    ctx.clip();
-    let sd = b.seed; const cnt = Math.min(80, (r * 1.6) | 0);
+    ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU); ctx.clip();
+    const gr = ctx.createRadialGradient(cx - rx * 0.36, cy - ry * 0.44, r * 0.04, cx - rx * 0.08, cy - ry * 0.1, r * 1.12);
+    gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.32, '#f2f7fd'); gr.addColorStop(0.68, '#c6d4e8'); gr.addColorStop(1, '#6f86ad');
+    ctx.fillStyle = gr; ctx.fillRect(cx - rx - 2, cy - ry - 2, rx * 2 + 4, ry * 2 + 4);
+    const bn = ctx.createRadialGradient(cx + rx * 0.1, cy + ry * 1.02, 0, cx + rx * 0.1, cy + ry * 1.02, r * 0.95);
+    bn.addColorStop(0, 'rgba(226,238,255,0.42)'); bn.addColorStop(1, 'rgba(226,238,255,0)'); ctx.fillStyle = bn; ctx.fillRect(cx - rx - 2, cy - ry - 2, rx * 2 + 4, ry * 2 + 4);
+    let sd = b.seed; const cnt = Math.min(130, (r * 2.8) | 0);
     for (let i = 0; i < cnt; i++) {
-      sd = (sd * 1103515245 + 12345) & 0x7fffffff; const a = sd / 0x7fffffff * TAU + b.rot; sd = (sd * 1103515245 + 12345) & 0x7fffffff; const u = Math.sqrt(sd / 0x7fffffff);
-      ctx.fillStyle = i & 1 ? 'rgba(255,255,255,0.8)' : 'rgba(150,170,200,0.45)'; ctx.fillRect(cx + Math.cos(a) * rx * u, cy + Math.sin(a) * ry * u, 1.6, 1.6);
+      sd = (sd * 1103515245 + 12345) & 0x7fffffff; const z = sd / 0x7fffffff; sd = (sd * 1103515245 + 12345) & 0x7fffffff; const a = sd / 0x7fffffff * TAU + b.rot, rxy = Math.sqrt(1 - z * z);
+      const nx = Math.cos(a) * rxy, ny = Math.sin(a) * rxy, dl = nx * -0.45 + ny * -0.6 + z * 0.66, px = cx + nx * rx, py = cy + ny * ry, sz = 0.8 + z * 1.3;
+      ctx.fillStyle = dl > 0.35 ? 'rgba(255,255,255,0.9)' : dl > -0.1 ? 'rgba(196,212,236,0.6)' : 'rgba(96,118,160,0.5)'; ctx.fillRect(px, py, sz, sz);
     }
+    if (wet > 0.03) { ctx.fillStyle = 'rgba(110,150,215,' + (0.3 * wet).toFixed(3) + ')'; ctx.fillRect(cx - rx - 2, cy - ry - 2, rx * 2 + 4, ry * 2 + 4); }
+    const dk = (1 - K) * 0.8; if (dk > 0.01) { ctx.fillStyle = 'rgba(14,22,52,' + dk.toFixed(3) + ')'; ctx.fillRect(cx - rx - 2, cy - ry - 2, rx * 2 + 4, ry * 2 + 4); }
+    const sg = ctx.createRadialGradient(cx - rx * 0.4, cy - ry * 0.48, 0, cx - rx * 0.4, cy - ry * 0.48, r * 0.3);
+    sg.addColorStop(0, 'rgba(255,255,255,' + (0.8 * K + wet * 0.2).toFixed(3) + ')'); sg.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = sg; ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
     ctx.restore();
+    ctx.strokeStyle = 'rgba(84,106,146,0.6)'; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU); ctx.stroke();
+    if (b.crush > 0.03) {
+      ctx.strokeStyle = 'rgba(60,80,120,' + Math.min(0.85, b.crush * 3).toFixed(2) + ')'; ctx.lineWidth = 1.2; ctx.beginPath();
+      for (let k = -1; k <= 1; k++) { let x = cx + k * rx * 0.4, y = cy - ry * 0.7; ctx.moveTo(x, y); for (let q = 0; q < 4; q++) { x += (((b.seed >> q) & 1) ? 1 : -1) * r * 0.08; y += ry * 0.3; ctx.lineTo(x, y); } }
+      ctx.stroke();
+    }
+  }
+  // contact shading where balls touch
+  for (const b of asc) {
+    const o = b.sup; if (!o || o.dx == null) continue;
+    const t = b.r / (b.r + o.r), px = b.x + (o.x - b.x) * t, py = (b.dy + (o.dy - b.dy) * t);
+    for (const q of [b, o]) {
+      ctx.save(); ctx.beginPath(); ctx.ellipse(q.dx, q.dy, q.rx, q.ry, 0, 0, TAU); ctx.clip();
+      const g3 = ctx.createRadialGradient(px, py, 0, px, py, Math.min(b.r, o.r) * 0.7); g3.addColorStop(0, 'rgba(36,52,92,0.38)'); g3.addColorStop(1, 'rgba(36,52,92,0)');
+      ctx.fillStyle = g3; ctx.fillRect(px - 60, py - 60, 120, 120); ctx.restore();
+    }
   }
   // snowmen
   for (const t of bl) {
@@ -1460,7 +1531,7 @@ function wxFront(time) {
   }
   for (const h of wx.hail) { const a = Math.min(1, (90 - h.t) / 20); ctx.globalAlpha = a; ctx.fillStyle = '#dcebf7'; ctx.beginPath(); ctx.arc(h.x, h.y, h.r, 0, TAU); ctx.fill(); ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.fillRect(h.x - h.r * 0.5, h.y - h.r * 0.55, h.r * 0.6, h.r * 0.5); }
   ctx.globalAlpha = 1;
-  drawBalls();
+  drawBalls(time);
   if (wx.shA > 0.02 && wx.shell) {
     const sh = wx.shell, a = wx.shA * (0.82 + 0.18 * Math.sin(time * 1.6));
     ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.translate(sh.cx, sh.cy); ctx.scale(1, sh.ry / sh.rx);
@@ -1489,7 +1560,7 @@ function wxInit() {
 
 /* ---------- users, personal flower, GitHub sync ---------- */
 // GitHub ma'lumot ombori sozlamalari. Token bo'sh bo'lsa, faqat shu brauzerda saqlanadi.
-const GH = { owner: 'muhammadaziz20', repo: 'flower-city-', path: 'data/users.json', branch: 'main', token: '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' };
+const GH = { owner: '', repo: '', path: 'data/users.json', branch: 'main', token: '' };
 const ME_KEY = 'sehrli-me-v1', G_MIN = 0.3, G_NEW = 0.4, G_MAX = 1.1, NEG_H = 12, DECAY = 0.006, DAYCAP = 0.08, SYNC_MS = 45000;
 let me = null, lastCare = Date.now(), gd = { d: '', v: 0 }, capTold = false, syncT = 0, syncBusy = false, syncDirty = false, syncState = 'off', ghErr = '', userBorn = Date.now();
 const whoEl = $('who'), whoBox = $('whoBox'), userChip = $('userChip'), vitalEl = $('vital');

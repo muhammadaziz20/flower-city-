@@ -1491,7 +1491,7 @@ function wxInit() {
 // GitHub ma'lumot ombori sozlamalari. Token bo'sh bo'lsa, faqat shu brauzerda saqlanadi.
 const GH = { owner: 'muhammadaziz20', repo: 'flower-city-', path: 'data/users.json', branch: 'main', token: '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' };
 const ME_KEY = 'sehrli-me-v1', G_MIN = 0.3, G_NEW = 0.4, G_MAX = 1.1, NEG_H = 12, DECAY = 0.006, DAYCAP = 0.08, SYNC_MS = 45000;
-let me = null, lastCare = Date.now(), gd = { d: '', v: 0 }, capTold = false, syncT = 0, syncBusy = false, syncDirty = false, syncState = 'off', userBorn = Date.now();
+let me = null, lastCare = Date.now(), gd = { d: '', v: 0 }, capTold = false, syncT = 0, syncBusy = false, syncDirty = false, syncState = 'off', ghErr = '', userBorn = Date.now();
 const whoEl = $('who'), whoBox = $('whoBox'), userChip = $('userChip'), vitalEl = $('vital');
 const dayKey = () => { const d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); };
 const sizePct = v => Math.round(clamp((v - G_MIN) / (G_MAX - G_MIN), 0, 1) * 100);
@@ -1528,7 +1528,7 @@ async function ghPut(data, sha) {
 async function pushNow() {
   if (!ghOn() || !me) return;
   if (syncBusy) { syncDirty = true; return; }
-  syncBusy = true; syncState = 'busy';
+  syncBusy = true; syncState = 'busy'; ghErr = '';
   try {
     for (let i = 0; i < 3; i++) {
       const { data, sha } = await ghGet(), prev = Object.prototype.hasOwnProperty.call(data.users, me.u) ? data.users[me.u] : null, mine = snapshot();
@@ -1536,7 +1536,7 @@ async function pushNow() {
       data.users[me.u] = mine;
       try { await ghPut(data, sha); syncState = 'ok'; break; } catch (e) { if (!e.conflict || i === 2) throw e; }
     }
-  } catch (e) { syncState = 'err'; }
+  } catch (e) { syncState = 'err'; ghErr = String(e && e.message || e); }
   syncBusy = false;
   if (syncDirty) { syncDirty = false; scheduleSync(); }
 }
@@ -1577,10 +1577,22 @@ function showWho(onDone) {
   whoBox.append(f); iu.focus();
 }
 function hideWho() { whoEl.hidden = true; }
+function ghHint() {
+  if (!ghOn()) return 'GitHub sozlanmagan: kodning boshidagi GH ichida owner, repo va token bo‘sh.';
+  if (!ghErr) return '';
+  if (/gh 401/.test(ghErr)) return 'Token noto‘g‘ri yoki muddati tugagan (401).';
+  if (/gh 403/.test(ghErr)) return 'Tokenda ruxsat yetarli emas (403). Contents: Read and write kerak.';
+  if (/gh 404/.test(ghErr)) return 'Repo, branch yoki token ruxsati topilmadi (404). Owner, repo va branch nomini tekshiring.';
+  if (/conflict/.test(ghErr)) return 'Fayl bir vaqtda o‘zgardi. Qayta urinib ko‘ring.';
+  if (/Failed to fetch|NetworkError|Load failed/i.test(ghErr)) return 'GitHub’ga ulanib bo‘lmadi. Claude artifact ichida bloklanadi, sahifani GitHub Pages’da oching.';
+  return 'Xato: ' + ghErr;
+}
 function showAccount() {
   whoEl.hidden = false; whoBox.textContent = '';
   whoBox.append(el('h2', null, me.n), el('p', 'lead', '@' + me.u + ' · ' + (ghOn() ? (syncState === 'ok' ? 'serverga saqlandi' : syncState === 'err' ? 'serverga yozib bo‘lmadi' : 'server bilan ulanadi') : 'faqat shu brauzerda saqlanadi')));
   const box = el('div', 'dlist'); box.append(el('p', 'dhelp', 'Gulzor yuklanmoqda…')); whoBox.append(box);
+  const hint = ghHint(); if (hint) whoBox.append(el('p', 'derr', hint));
+  if (ghOn()) { const t = el('button', 'dghost', 'Serverga hozir yozish'); t.type = 'button'; t.style.marginTop = '10px'; t.addEventListener('click', async () => { t.disabled = true; t.textContent = 'Yozilmoqda…'; await pushNow(); showAccount(); }); whoBox.append(t); }
   const row = el('div', 'drow'), out = el('button', 'dghost', 'Chiqish'), cl = el('button', 'dgo', 'Yopish'); out.type = 'button'; cl.type = 'button';
   out.addEventListener('click', () => { try { localStorage.removeItem(ME_KEY); } catch (e) { /* ignore */ } location.reload(); });
   cl.addEventListener('click', hideWho); row.append(out, cl); whoBox.append(row);
@@ -1711,6 +1723,7 @@ async function begin() {
   const rec = await pullMine();
   if (rec) { try { const rs = recToSaved(rec); let cur = null; try { cur = JSON.parse(localStorage.getItem(KEY)); } catch (e) { /* ignore */ } if (!cur || (rs.t || 0) > (+cur.t || 0)) localStorage.setItem(KEY, JSON.stringify(rs)); } catch (e) { /* ignore */ } }
   hideWho(); startGame();
+  if (ghOn()) pushNow();
 }
 (function boot() { me = loadMe(); if (me) begin(); else showWho(begin); })();
 })();
